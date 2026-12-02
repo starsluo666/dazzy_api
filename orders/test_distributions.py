@@ -200,6 +200,26 @@ class DistributionContractTests(SimpleTestCase):
             ):
                 self.gateway.verify_payment({**snapshot(), "fee_flag": saved_flag})
 
+    def test_signed_integer_payment_fee_mode_uses_the_original_snapshot(self):
+        for fee_flag, platform_split in (("1", 40), ("2", 38)):
+            snap = {
+                **snapshot(), "fee_flag": fee_flag, "paid_amount": 700,
+                "provider_amount": 660, "platform_amount": 40,
+            }
+            receipt = payment_receipt(snap, fee_amount="0.02")
+            receipt["payment_fee"] = json.dumps({
+                "fee_huifu_id": MERCHANT, "fee_flag": int(fee_flag), "fee_amount": "0.02",
+            })
+            with (
+                self.subTest(fee_flag=fee_flag),
+                patch("requests.sessions.Session.post", return_value=signed_http_response(receipt)),
+            ):
+                result = self.gateway.verify_payment(snap)
+                self.assertEqual(result["payment_fee_amount"], 2)
+                self.assertEqual(result["platform_split_amount"], platform_split)
+                self.assertEqual(result["split_amount"], 660 + platform_split)
+                self.assertEqual(result["payment_query_digest"], _canonical_digest(receipt))
+
     def test_optional_payment_fee_policy_fields_may_be_absent(self):
         for fee_flag, expected_platform in (("1", 3000), ("2", 2965)):
             snap = {**snapshot(), "fee_flag": fee_flag}
@@ -231,7 +251,11 @@ class DistributionContractTests(SimpleTestCase):
             {},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2"},
             {"fee_huifu_id": MERCHANT, "fee_flag": "1", "fee_amount": "0.35"},
+            {"fee_huifu_id": MERCHANT, "fee_flag": 1, "fee_amount": "0.35"},
+            {"fee_huifu_id": MERCHANT, "fee_flag": 2.0, "fee_amount": "0.35"},
+            {"fee_huifu_id": MERCHANT, "fee_flag": [2], "fee_amount": "0.35"},
             {"fee_huifu_id": USER_ID, "fee_flag": "2", "fee_amount": "0.35"},
+            {"fee_huifu_id": {"id": MERCHANT}, "fee_flag": 2, "fee_amount": "0.35"},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2", "fee_amount": 0.35},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2", "fee_amount": "-0.35"},
         ):

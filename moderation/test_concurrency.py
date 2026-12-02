@@ -261,12 +261,11 @@ class ContentConcurrencyTests(TransactionTestCase):
         results = parallel(lambda: submit("第一份资料"), lambda: submit("第二份资料"))
         self.assertEqual(sum(row is not None for row in results), 1)
         self.assertEqual(self.provider.profile_revisions.filter(status="pending").count(), 1)
-        self.assertEqual(Review.objects.filter(kind="profile_revision", is_current=True).count(), 1)
+        self.assertFalse(Review.objects.filter(kind="profile_revision", is_current=True).exists())
 
     def test_profile_publication_racing_takedown_cannot_release_the_hold(self):
         canonical = decide(services.submit("provider", self.provider), self.admin)
         revision = submit_provider_profile_revision(provider=self.provider, data={})
-        decide(Review.objects.get(kind="profile_revision", target_id=revision.pk), self.admin)
         results = parallel(
             lambda: decide(canonical, self.admin, "withdraw").status,
             lambda: self.approve_profile(revision.pk),

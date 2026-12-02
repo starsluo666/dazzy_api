@@ -893,7 +893,8 @@ def review_provider_profile_revision(*, revision_id, decision, reason, actor, ac
     now = timezone.now()
     if decision == "approve":
         profile = revision.provider
-        ensure_approved("profile_revision", revision)
+        # Existing content decisions still apply to earlier submissions.
+        ensure_approved("profile_revision", revision, allow_missing=True)
         profile.content_hidden = False
         profile.content_hidden_review = None
         from locations.discovery import require_open_city

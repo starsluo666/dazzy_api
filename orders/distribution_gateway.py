@@ -70,13 +70,16 @@ class HuifuDistributionGateway:
         fee_flag = snapshot.get("fee_flag")
         reported_fee_flag = fee.get("fee_flag")
         reported_fee_huifu_id = fee.get("fee_huifu_id")
+        # Signed scanpay replies can encode the documented fee enum as a JSON integer.
+        if type(reported_fee_flag) is int and reported_fee_flag in (1, 2):
+            reported_fee_flag = str(reported_fee_flag)
         if (
-            fee_flag not in {"1", "2"}
+            fee_flag not in ("1", "2")
             # Huifu marks both fields optional and its official success example
             # returns only fee_amount/formula details. Absence is therefore not
             # contradictory evidence. An explicit conflicting value still blocks.
-            or reported_fee_flag not in {None, "", fee_flag}
-            or reported_fee_huifu_id not in {None, "", snapshot["merchant_id"]}
+            or reported_fee_flag not in (None, "", fee_flag)
+            or reported_fee_huifu_id not in (None, "", snapshot["merchant_id"])
         ):
             raise DistributionPreflightError("payment_fee_policy", "渠道支付手续费扣款方式或平台承担方与原支付快照不一致。")
         payment_fee_amount = money(fee.get("fee_amount"))

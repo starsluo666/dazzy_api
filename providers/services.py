@@ -182,8 +182,9 @@ def submit_provider_profile_revision(*, provider: ProviderProfile, data: dict) -
         ),
     )
     save_revision_gallery(revision, assets)
-    from moderation.services import submit
-    submit("profile_revision", revision)
+    if locked.onboarding_status != ProviderProfile.OnboardingStatus.APPROVED:
+        from moderation.services import submit
+        submit("profile_revision", revision)
     maybe_submit_provider_onboarding(provider=locked)
     return revision
 

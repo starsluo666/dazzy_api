@@ -64,7 +64,7 @@ class ContentBusinessTests(TestCase):
         self.service.refresh_from_db()
         self.assertEqual(self.service.description, "这是新的服务说明")
 
-    def test_profile_submission_is_scanned_before_original_approval(self):
+    def test_open_provider_profile_revision_goes_directly_to_business_review(self):
         from providers.services import submit_provider_profile_revision
         from backoffice.services import review_provider_profile_revision
 
@@ -72,7 +72,22 @@ class ContentBusinessTests(TestCase):
             provider=self.provider,
             data={"display_name": "新的达人名称", "bio": "新的个人介绍资料保持至少十个字。"},
         )
-        content = Review.objects.get(kind="profile_revision", target_id=revision.pk)
+        self.assertFalse(Review.objects.filter(kind="profile_revision", target_id=revision.pk).exists())
+        self.provider.refresh_from_db()
+        self.assertNotEqual(self.provider.display_name, revision.display_name)
+        review_provider_profile_revision(
+            revision_id=revision.pk, decision="approve", reason="", actor=self.admin,
+            access=self.access, request=self.request,
+        )
+        self.provider.refresh_from_db()
+        self.assertEqual(self.provider.display_name, revision.display_name)
+
+    def test_legacy_profile_revision_still_respects_its_existing_review(self):
+        from providers.services import submit_provider_profile_revision
+        from backoffice.services import review_provider_profile_revision
+
+        revision = submit_provider_profile_revision(provider=self.provider, data={"display_name": "新的公开名称"})
+        content = services.submit("profile_revision", revision)
         args = dict(
             revision_id=revision.pk,
             decision="approve",
@@ -145,7 +160,7 @@ class ContentBusinessTests(TestCase):
 
         revision = submit_provider_profile_revision(provider=self.provider, data={})
         old_case = decide(
-            Review.objects.get(kind="profile_revision", target_id=revision.pk), self.admin
+            services.submit("profile_revision", revision), self.admin
         )
         review_provider_profile_revision(
             revision_id=revision.pk,
