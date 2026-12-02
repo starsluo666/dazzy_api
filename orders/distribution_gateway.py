@@ -68,10 +68,15 @@ class HuifuDistributionGateway:
             raise DistributionPreflightError("payment_amount", "原支付金额不一致。")
         fee = json_object(data.get("payment_fee"))
         fee_flag = snapshot.get("fee_flag")
+        reported_fee_flag = fee.get("fee_flag")
+        reported_fee_huifu_id = fee.get("fee_huifu_id")
         if (
             fee_flag not in {"1", "2"}
-            or fee.get("fee_flag") != fee_flag
-            or fee.get("fee_huifu_id") != snapshot["merchant_id"]
+            # Huifu marks both fields optional and its official success example
+            # returns only fee_amount/formula details. Absence is therefore not
+            # contradictory evidence. An explicit conflicting value still blocks.
+            or reported_fee_flag not in {None, "", fee_flag}
+            or reported_fee_huifu_id not in {None, "", snapshot["merchant_id"]}
         ):
             raise DistributionPreflightError("payment_fee_policy", "渠道支付手续费扣款方式或平台承担方与原支付快照不一致。")
         payment_fee_amount = money(fee.get("fee_amount"))

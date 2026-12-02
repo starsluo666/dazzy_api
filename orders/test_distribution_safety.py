@@ -178,6 +178,7 @@ class DistributionSafetyTests(TransactionTestCase):
         record.refresh_from_db()
         self.assertEqual(record.status, "registered")
         self.assertFalse(record.reason_code)
+        self.assertEqual(record.failure_count, 0)
         self.assertIsNone(record.next_retry_at)
 
     def complete_partial_refund(self):

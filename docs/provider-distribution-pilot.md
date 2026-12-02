@@ -19,7 +19,7 @@
 
 2026-10-03 根据 `huifu-pay-integration` 1.3.5 的存量系统/聚合支付/Python SDK/交易完整字段目录，以及汇付官方文档核对：
 
-- 下单 `/v4/trade/payment/create`：仅新试点支付 `delay_acct_flag=Y`，其余 `N`。原支付查询 `/v4/trade/payment/scanpay/query`，同时验证商户、日期、支付流水、渠道流水、S、Y、实付和待确认余额，以及 `payment_fee` 中的内扣/外扣标记、平台承担方及实际金额。扣款标记必须与首次支付快照一致，不使用当前环境变量重新解释已支付订单。
+- 下单 `/v4/trade/payment/create`：仅新试点支付 `delay_acct_flag=Y`，其余 `N`。原支付查询 `/v4/trade/payment/scanpay/query`，同时验证商户、日期、支付流水、渠道流水、S、Y、实付和待确认余额，以及 `payment_fee` 中的实际金额。`fee_flag`、`fee_huifu_id` 在官方查单合同中均为可选：渠道实际返回时必须与首次支付快照一致；缺省时沿用首次请求的不可变快照，并继续用手续费金额和待确认余额的金额守恒证明内扣/外扣结果，不使用当前环境变量重新解释已支付订单，也不把缺省伪装成渠道已再次确认。
 - [交易确认](https://paas.huifu.com/partners/api/doc/smzf/api_jyqr.md)（更新 2026-09-21）：`/v2/trade/payment/delaytrans/confirm`；生成独立确认日期/流水，原交易指向支付日期/流水。`acct_split_bunch` 是 String(JSON object)，`acct_infos` 是原生数组，只提交接收方和元金额，不把响应手续费字段复制到请求。零金额的接收项省略。
 - [交易确认查询](https://paas.huifu.com/partners/api/doc/smzf/api_jyqrcx.md)（更新 2026-06-10）：`/v3/trade/payment/delaytrans/confirmquery`；`org_req_date/org_req_seq_id` 指向 **分账确认请求**，不是支付流水。`00000000` 仅代表查询成功，必须核对 `trans_stat`。
 - V3 官方 `acct_split_bunch` 顶层文字称 JSON-array，嵌套字段表定义 `acct_infos`。当前仅按嵌套表对象结构解析，返回不同形状、缺少费用明细或全局流水时保留待核实。需要汇付确认实际商户响应契约后才能补充形状适配，不自动猜测。成功时逐项核对接收方、金额、去重、费用及承担方；缺少手续费不能记零。

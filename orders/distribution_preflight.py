@@ -74,7 +74,7 @@ def mark_preflight_registered(settlement_id):
     ProviderOrderDistributionPreflight.objects.update_or_create(
         settlement_id=settlement_id,
         defaults={"status": "registered", "reason_code": "", "reason_message": "",
-                  "checked_at": timezone.now(), "next_retry_at": None},
+                  "failure_count": 0, "checked_at": timezone.now(), "next_retry_at": None},
     )
 
 

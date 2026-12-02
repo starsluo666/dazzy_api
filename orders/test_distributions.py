@@ -200,12 +200,37 @@ class DistributionContractTests(SimpleTestCase):
             ):
                 self.gateway.verify_payment({**snapshot(), "fee_flag": saved_flag})
 
-    def test_internal_fee_missing_malformed_or_wrong_bearer_is_not_guessed(self):
+    def test_optional_payment_fee_policy_fields_may_be_absent(self):
+        for fee_flag, expected_platform in (("1", 3000), ("2", 2965)):
+            snap = {**snapshot(), "fee_flag": fee_flag}
+            receipt = payment_receipt(snap, fee_amount="0.35")
+            receipt["payment_fee"] = json.dumps(
+                {
+                    "fee_amount": "0.35",
+                    "fee_formula_infos": [
+                        {"fee_formula": "AMT*0.35", "fee_type": "TRANS_FEE"}
+                    ],
+                }
+            )
+            with (
+                self.subTest(fee_flag=fee_flag),
+                patch(
+                    "requests.sessions.Session.post",
+                    return_value=signed_http_response(receipt),
+                ),
+            ):
+                result = self.gateway.verify_payment(snap)
+            self.assertEqual(result["payment_fee_amount"], 35)
+            self.assertEqual(result["platform_split_amount"], expected_platform)
+            self.assertEqual(result["split_amount"], 7000 + expected_platform)
+
+    def test_payment_fee_missing_malformed_or_explicit_conflict_is_not_guessed(self):
         snap = {**snapshot(), "fee_flag": "2"}
         valid = payment_receipt(snap, fee_amount="0.35")
         for fee in (
             {},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2"},
+            {"fee_huifu_id": MERCHANT, "fee_flag": "1", "fee_amount": "0.35"},
             {"fee_huifu_id": USER_ID, "fee_flag": "2", "fee_amount": "0.35"},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2", "fee_amount": 0.35},
             {"fee_huifu_id": MERCHANT, "fee_flag": "2", "fee_amount": "-0.35"},
