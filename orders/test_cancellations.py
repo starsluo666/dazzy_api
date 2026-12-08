@@ -336,10 +336,16 @@ class CancellationBookingTests(TestCase):
     def test_preview_creation_requires_matching_explicit_consent(self):
         setting = PlatformOperationSetting.current()
         setting.provider_cancellation_enabled = True
+        setting.provider_cancellation_config = {"transit_early_amount": 2300}
         setting.save()
+        terms = self.client.get('/api/v1/provider-orders/cancellation-policy/')
+        self.assertEqual(terms.status_code, 200, terms.content)
+        self.assertEqual(terms.headers['Cache-Control'], 'no-store')
         result = self.client.post('/api/v1/provider-orders/preview/', self.payload(), content_type='application/json')
         self.assertEqual(result.status_code, 200, result.content)
         policy = result.json()['data']['cancellation_policy']
+        self.assertEqual(terms.json()['data'], {'version': policy['version'], 'clauses': policy['clauses']})
+        self.assertIn('扣 ¥23', policy['clauses'][2])
         response = self.client.post('/api/v1/provider-orders/', self.payload(), content_type='application/json')
         self.assertEqual(response.status_code, 400)
         request = {**self.payload(), 'cancellation_policy_version': policy['version'], 'transport_mode': 'bus'}
@@ -364,6 +370,9 @@ class CancellationBookingTests(TestCase):
         self.assertFalse(ProviderOrder.objects.exists())
 
     def test_feature_off_leaves_legacy_orders_unenrolled(self):
+        terms = self.client.get('/api/v1/provider-orders/cancellation-policy/')
+        self.assertEqual(terms.status_code, 200, terms.content)
+        self.assertEqual(terms.json()['data'], {})
         result = self.client.post('/api/v1/provider-orders/', self.payload(), content_type='application/json')
         self.assertEqual(result.status_code, 201)
         self.assertEqual(ProviderOrder.objects.get().cancellation_policy, {})

@@ -40,6 +40,7 @@ from taskcenter.services import (
     register_provider_order_payment_expiry,
 )
 
+from .cancellations import current_policy
 from .models import ProviderOrder, ProviderOrderPaymentOrder, ProviderOrderReview, UserCoupon
 from .fulfillment import assess_timing
 from .payment_gateway import get_provider_order_payment_gateway
@@ -108,6 +109,15 @@ class CurrentUserCouponListView(APIView):
         )[:100])
         coupons = sorted(active + history, key=lambda item: (item.created_at, item.pk), reverse=True)
         return Response({"data": {"items": [coupon_payload(item) for item in coupons]}})
+
+
+class ProviderOrderCancellationPolicyView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        policy = current_policy()
+        data = {key: policy[key] for key in ("version", "clauses") if key in policy}
+        return Response({"data": data}, headers={"Cache-Control": "no-store"})
 
 
 class ProviderOrderPreviewView(APIView):
