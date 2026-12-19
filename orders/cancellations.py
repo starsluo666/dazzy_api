@@ -1,7 +1,7 @@
 """Versioned customer cancellation policy. No channel calls or spendable credits.
 
 All transitions serialize on the order row. Refunds use the existing verified
-original-payment pipeline; retained money stays in a reconciliation hold.
+original-payment pipeline. Only a verified, fare-only cancellation can settle.
 """
 import hashlib
 import json
@@ -150,8 +150,57 @@ def preview(*, order_no, customer):
             "notice": "仅适用于用户个人原因取消。如有达人责任或服务争议，请选择联系客服，不要确认扣费。"}
 
 
+def transport_refund(order, payment):
+    """Only a new, customer-confirmed taxi cancellation with one verified refund."""
+    from .services import _discounted_order_components
+
+    decision = order.cancellation_record
+    if (
+        not decision or decision.get("version") != SALT or decision.get("rule") != "departed"
+        or decision.get("actor_id") != order.customer_id or not decision.get("request_digest")
+        or order.status != Order.Status.CANCELLED or order.transport_mode not in ("taxi", "ride_hailing")
+        or not order.departed_at or order.arrived_at or order.service_started_at or order.renewal_of_id
+        or order.fulfillment_review_required or order.after_sales_cases.exists()
+        or order.manual_refund_cases.exclude(status="rejected").exists()
+        or not payment or not isinstance(payment.distribution_cohort, dict)
+        or payment.distribution_cohort.get("transport") != "balance-v1"
+        or payment.delay_acct_flag != "Y" or payment.status != Payment.Status.PARTIALLY_REFUNDED
+        or payment.payer_id != order.customer_id or payment.payable_amount != order.payable_amount
+    ):
+        return None
+    components = _discounted_order_components(order)
+    fare = components["transport"]
+    amount = order.payable_amount - fare
+    if (
+        not 0 < fare < order.payable_amount or decision.get("paid_amount") != order.payable_amount
+        or decision.get("retained_amount") != fare or decision.get("retained_travel_amount") != fare
+        or decision.get("refund_amount") != amount or decision.get("retained_service_amount") != 0
+        or decision.get("compensation_amount") != 0
+    ):
+        return None
+    refunds = list(order.refund_orders.all()[:2])
+    if len(refunds) != 1:
+        return None
+    refund = refunds[0]
+    if (
+        refund.status != Refund.Status.SUCCEEDED or refund.payment_order_id != payment.pk
+        or refund.beneficiary_id != order.customer_id or refund.source_type != Refund.SourceType.SYSTEM
+        or refund.source_reference != f"cancel:{order.order_no}"
+        or refund.refund_amount != amount or refund.external_refund_amount != amount
+        or refund.wallet_refund_amount or refund.transport_fee_refund_amount
+        or refund.service_fee_refund_amount != components["service"]
+        or refund.other_fee_refund_amount != components["other"]
+        or not refund.gateway_merchant_id or refund.gateway_merchant_id != payment.gateway_merchant_id
+        or refund.gateway_last_query_status != "S" or not refund.gateway_last_query_digest
+        or not refund.req_date or not refund.req_seq_id or not refund.gateway_refund_no
+    ):
+        return None
+    return {"req_date": refund.req_date, "req_seq_id": refund.req_seq_id,
+            "gateway_trade_no": refund.gateway_refund_no, "amount": amount}
+
+
 def reconcile(order):
-    """Order lock held. Final refund truth first; never enable retained payouts."""
+    """Order lock held. Only create a new fare settlement after final refund proof."""
     from .settlement_plans import sync_provider_settlement_plan
     decision = order.cancellation_record
     refunds = list(order.refund_orders.all())
@@ -165,7 +214,11 @@ def reconcile(order):
     platform = int((basis * rate / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     now = timezone.now()
     retained = decision["retained_amount"]
-    Settlement.objects.update_or_create(order=order, defaults={
+    existing = Settlement.objects.filter(order=order).first()
+    if existing and existing.status == Settlement.Status.SETTLED:
+        return  # Never reopen or rewrite a settled cancellation.
+    fare_only = not existing and bool(transport_refund(order, Payment.objects.filter(order=order).first()))
+    settlement = {
         "provider": order.provider, "paid_amount": order.payable_amount, "refunded_amount": refunded,
         "net_service_fee_amount": basis, "net_transport_fee_amount": decision["retained_travel_amount"],
         "net_other_fee_amount": 0, "platform_commission_rate": rate,
@@ -177,8 +230,11 @@ def reconcile(order):
         "status": Settlement.Status.DISPUTE_FROZEN if retained else Settlement.Status.CANCELLED,
         "dispute_reason": "取消订单剩余款待核账，尚未开放自动分账" if retained else "",
         "cancelled_at": None if retained else now,
-    })
-    sync_provider_settlement_plan(order_no=order.order_no)
+    }
+    if fare_only:
+        settlement.update(status=Settlement.Status.SETTLED, settled_at=now, dispute_reason="")
+    Settlement.objects.update_or_create(order=order, defaults=settlement)
+    sync_provider_settlement_plan(order_no=order.order_no, new_settlement=fare_only)
 
 
 def apply_decision(order, amounts, *, now, token="", actor=None):

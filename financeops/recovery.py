@@ -36,6 +36,9 @@ def fingerprint(case):
                     "evidence_conflict_code", "attention_reason", "funds_reserved_amount",
                     "funds_released", "failure_reviewed_at",
                 ))]
+        data += list(obj.payments.filter(funds_released=False, transport_payment__isnull=False)
+                     .order_by("pk").values("split_status", "transport_payment__req_seq_id",
+                                            "transport_payment__status", "transport_payment__snapshot"))
     elif case.kind == "wallet":
         data = [obj.channel_scope, obj.receiver_id, obj.available_amount, obj.reserved_amount,
                 obj.paid_amount, obj.hold_reason, obj.entries.aggregate(
@@ -46,6 +49,9 @@ def fingerprint(case):
         if case.kind == "distribution":
             data += [obj.evidence_conflict_code, obj.attention_reason, obj.split_fee_amount,
                      obj.account_payment_fee_amount]
+            if obj.split_status:
+                fare = getattr(obj, "transport_payment", None)
+                data += [obj.split_status, (fare.req_seq_id, fare.status, fare.snapshot) if fare else None]
         else:
             data += [obj.fee_amount, fingerprint(Case(kind="wallet", target_id=obj.wallet_id))]
     # Datetimes converted for canonical JSON without persisting any raw response.
@@ -78,11 +84,15 @@ def pool_candidate(case):
     if not pool.hold_reason or len(records) != 1:
         raise ValidationError("账户暂停或待核验原流水已变化，请重新核查。")
     record = records[0]
-    if (record.route != "balance" or record.status != "failed" or record.evidence_conflict_code or record.attention_reason
+    fare = getattr(record, "transport_payment", None)
+    fare_failed = (record.route == "delayed" and record.split_status == "succeeded"
+                   and fare is not None and fare.status == "failed")
+    if ((record.route != "balance" and not fare_failed)
+            or record.status != "failed" or record.evidence_conflict_code or record.attention_reason
             or record.failure_reviewed_at or pool.payments.exclude(evidence_conflict_code="").exists()):
         raise ValidationError("只有无证据冲突、已明确失败的余额付款可以解除后续暂停；未知结果和终态差异须继续人工核账。")
-    amount = record.snapshot.get("provider_amount")
-    reserve = record.snapshot.get("policy", {}).get("fee_reserve")
+    amount = record.snapshot.get("transport_amount" if fare_failed else "provider_amount")
+    reserve = record.snapshot.get("transport_policy" if fare_failed else "policy", {}).get("fee_reserve")
     if (type(amount) is not int or amount <= 0 or type(reserve) is not int or reserve < 0
             or record.funds_reserved_amount != amount + reserve
             or ProviderIncomeEntry.objects.filter(distribution=record).exists()):
@@ -112,25 +122,28 @@ def prove_pool_failure(case):
     """Fresh signed original failure + current account balance; no money submit."""
     from orders.distributions import _scope
     from orders.balance_payment_gateway import HuifuBalancePaymentGateway
-    from orders.wallet_distributions import query_wallet_distribution
+    from orders.wallet_distributions import pool_scope, query_wallet_distribution
+    from orders.transport_payments import query_transport_payment
 
     record = pool_candidate(case)
     config = HuifuPaymentConfig.from_settings()
     if record.snapshot["scope"] != _scope(config):
         raise ValidationError("当前渠道配置与原流水不一致。")
-    pool_scope = _canonical_digest([
-        "provider-balance-pool-v1", config.environment, config.merchant_id, record.snapshot["policy"]["acct_id"],
-    ])
-    if target(case).scope != pool_scope:
+    transport = record.route == "delayed"
+    account = record.snapshot["transport_policy" if transport else "policy"]["acct_id"]
+    if target(case).scope != pool_scope(config, account):
         raise ValidationError("出款账户范围不一致，禁止解除暂停。")
-    query_wallet_distribution(record, config)
+    if transport:
+        query_transport_payment(record, config)
+    else:
+        query_wallet_distribution(record, config)
     record = pool_candidate(case)
     observation = record.observations.order_by("-pk").first()
-    if (not observation or observation.kind != "query" or observation.status != "failed"
+    if (not observation or observation.kind != ("pt_query" if transport else "query") or observation.status != "failed"
             or observation.reason_code or observation.response_code != "00000000"
             or not observation.response_digest or observation.created_at < timezone.now() - timedelta(seconds=30)):
         raise ValidationError("尚无本次原流水失败的有效查询证据，不能解除暂停。")
-    balance = HuifuBalancePaymentGateway(config).platform_balance(record.snapshot["policy"]["acct_id"])
+    balance = HuifuBalancePaymentGateway(config).platform_balance(account)
     # Conservative: failure alone does not authorize releasing a reservation.
     if (not balance.get("response_digest") or type(balance.get("available_amount")) is not int
             or balance["available_amount"] < (record.funds_reserved_amount or 0)):

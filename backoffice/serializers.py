@@ -1610,6 +1610,7 @@ class ProviderOrderSettlementSerializer(serializers.ModelSerializer):
         return preflight_summary(getattr(obj, "distribution_preflight", None))
 
     def get_distribution(self, obj):
+        from orders.transport_payments import transport_summary
         record = getattr(obj, "distribution", None)
         if not record:
             return None
@@ -1620,7 +1621,9 @@ class ProviderOrderSettlementSerializer(serializers.ModelSerializer):
             "platform_split_amount", record.snapshot["platform_amount"]
         )
         return {
-            "route": record.route, "route_label": record.get_route_display(),
+            **transport_summary(record),
+            "route": record.route,
+            "route_label": "延时分账与交通费余额支付" if record.split_status else record.get_route_display(),
             "req_date": record.req_date, "req_seq_id": record.req_seq_id,
             "status": record.status, "status_label": record.channel_status_label,
             "provider_amount": record.snapshot["provider_amount"],

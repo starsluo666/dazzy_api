@@ -4,7 +4,9 @@ from django.db.models import Q, Min
 from activities.models import ActivityHuifuPaymentOrder, ActivityHuifuRefundOrder
 from growth.models import ProviderInvitePayout
 from orders.distributions import _scope
-from orders.models import ProviderOrderPaymentOrder, ProviderOrderRefundOrder, ProviderOrderDistribution
+from orders.models import (
+    ProviderOrderPaymentOrder, ProviderOrderRefundOrder, ProviderOrderDistribution, ProviderTransportPayment,
+)
 from providers.models import ProviderWithdrawal
 from wallets.models import WalletRechargeOrder, WalletPaymentAllocation
 from .gateway import BillError, MAX_ROWS
@@ -87,6 +89,20 @@ def records_for(config, day, bill_type, keys):
                 add(payout, "split", reference, intent["amount"], status(payout.status), happened,
                     fee=payout.fee_amount, recipients={intent["receiver_id"]: intent["amount"]},
                     original=payout.gateway_trade_no, route="balance")
+        fares = ProviderTransportPayment.objects.filter(snapshot__scope=_scope(config)).filter(
+            Q(succeeded_at__date=day) | seen_request,
+        ).select_related("distribution__settlement")
+        for fare in fares.iterator():
+            intent = fare.snapshot["intent"]
+            reference = fare.distribution.settlement.settlement_no
+            fee = fare.distribution.account_payment_fee_amount
+            if bill_type == "TRADE_BILL":
+                add(fare, "balance", reference, intent["amount"], status(fare.status),
+                    at_day(fare.succeeded_at), fare.gateway_trade_no, fee)
+            else:
+                add(fare, "split", reference, intent["amount"], status(fare.status),
+                    at_day(fare.succeeded_at), fee=fee, recipients={intent["receiver_id"]: intent["amount"]},
+                    original=fare.gateway_trade_no, route="balance")
         distributions = ProviderOrderDistribution.objects.filter(snapshot__scope=_scope(config)).annotate(
             first_success=Min("observations__created_at", filter=Q(observations__status="succeeded")),
         ).filter(Q(first_success__date=day) | seen_request).select_related("settlement")
@@ -98,12 +114,13 @@ def records_for(config, day, bill_type, keys):
                 add(d, "balance", d.settlement.settlement_no, snap["provider_amount"], status(d.status),
                     at_day(d.first_success), d.gateway_trade_no, d.account_payment_fee_amount)
             else:
-                receivers = {snap["receiver_id"]: snap["provider_amount"]}
+                amount = snap.get("provider_split_amount", snap["provider_amount"])
+                receivers = {snap["receiver_id"]: amount} if amount else {}
                 if d.route == "delayed":
                     platform = snap.get("platform_split_amount", snap["platform_amount"])
                     if platform:
                         receivers[config.merchant_id] = platform
-                add(d, "split", d.settlement.settlement_no, sum(receivers.values()), status(d.status),
+                add(d, "split", d.settlement.settlement_no, sum(receivers.values()), status(d.split_status or d.status),
                     at_day(d.first_success), fee=d.split_fee_amount if d.route == "delayed" else d.account_payment_fee_amount,
                     recipients=receivers,
                     original=d.gateway_trade_no if d.route == "balance" else snap.get("payment", {}).get("gateway_trade_no", ""),

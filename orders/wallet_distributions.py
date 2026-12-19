@@ -35,12 +35,14 @@ def rollout_start():
     return value if value and timezone.is_aware(value) else None
 
 
-def _policy(config, amount):
-    fee_reserve = settings.HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_RESERVE_CENTS
+def _policy(config, amount, *, transport=False):
+    fee_reserve = 0 if transport else settings.HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_RESERVE_CENTS
+    enabled = (settings.HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED if transport
+               else settings.HUIFU_PROVIDER_BALANCE_PAYMENT_ENABLED)
     limit = settings.HUIFU_PROVIDER_BALANCE_PAYMENT_MAX_CENTS
     acct_id = settings.HUIFU_PROVIDER_BALANCE_PAYMENT_ACCT_ID.strip()
     if (
-        not settings.HUIFU_PROVIDER_BALANCE_PAYMENT_ENABLED
+        not enabled
         or not settings.HUIFU_PROVIDER_BALANCE_PAYMENT_CONFIRMED
         or not settings.HUIFU_PROVIDER_PLATFORM_FEE_POLICY_CONFIRMED
         or not settings.HUIFU_USER_UPPER_ID.strip()
@@ -58,6 +60,10 @@ def _policy(config, amount):
         "risk_ip": settings.HUIFU_PROVIDER_BALANCE_PAYMENT_RISK_IP.strip(),
         "start_at": rollout_start().isoformat(),
     }
+
+
+def pool_scope(config, acct_id):
+    return _canonical_digest(["provider-balance-pool-v1", config.environment, config.merchant_id, acct_id])
 
 
 def _snapshot(order, config):
@@ -118,7 +124,7 @@ def _snapshot(order, config):
         "version": "provider-balance-payment-v1", "scope": _scope(config),
         # One physical account, even if product/system configuration changes.
         # Changing credentials must never bypass an outstanding funds reservation.
-        "pool_scope": _canonical_digest(["provider-balance-pool-v1", config.environment, config.merchant_id, policy["acct_id"]]),
+        "pool_scope": pool_scope(config, policy["acct_id"]),
         "order_no": order.order_no, "settlement_id": plan.settlement_id,
         "plan_revision": plan.revision, "merchant_id": config.merchant_id,
         "provider_id": order.provider_id, "receiver_id": account.user_huifu_id,

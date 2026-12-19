@@ -17,6 +17,7 @@ from .models import PaymentJobHeartbeat
 
 @override_settings(**{
     **WALLET_SETTINGS,
+    "HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED": True,
     "HUIFU_PROVIDER_INCOME_JOBS_ENABLED": True,
     "HUIFU_PROVIDER_WITHDRAWAL_ENABLED": True,
     "HUIFU_PROVIDER_WITHDRAWAL_MAX_CENTS": 10000,
@@ -44,7 +45,7 @@ class ReadinessTests(APITestCase):
     def test_complete_configuration_still_requires_manual_acceptance(self):
         report = self.report()
         self.assertEqual(report["environment"], "正式环境")
-        self.assertEqual(len(report["groups"]), 5)
+        self.assertEqual(len(report["groups"]), 6)
         self.assertTrue(all(group["state"] == "configured" for group in report["groups"]))
         self.assertEqual(len(report["manual_checks"]), 4)
         self.assertNotIn("ready", report)
@@ -72,6 +73,7 @@ class ReadinessTests(APITestCase):
             ("HUIFU_PAYMENT_ENABLED", "payment"),
             ("HUIFU_PROVIDER_DISTRIBUTION_ENABLED", "distribution"),
             ("HUIFU_PROVIDER_BALANCE_PAYMENT_ENABLED", "balance"),
+            ("HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED", "transport"),
             ("HUIFU_PROVIDER_WITHDRAWAL_ENABLED", "withdrawal"),
             ("HUIFU_RECONCILIATION_ENABLED", "reconciliation"),
         ):
@@ -83,7 +85,7 @@ class ReadinessTests(APITestCase):
                                         if key != "payment"))
         with override_settings(HUIFU_PROVIDER_INCOME_JOBS_ENABLED=False):
             groups = self.groups()
-            for key in ("distribution", "balance", "withdrawal"):
+            for key in ("distribution", "balance", "transport", "withdrawal"):
                 self.assertEqual(groups[key]["state"], "incomplete")
             self.assertEqual(groups["payment"]["state"], "configured")
         with override_settings(HUIFU_PROVIDER_DELAYED_PAYMENT_ENABLED=False):
@@ -144,9 +146,10 @@ class ReadinessTests(APITestCase):
 
     def test_current_task_health_is_returned_without_mutation(self):
         key = "providers.process_income_transfers"
-        PaymentJobHeartbeat.objects.filter(key=key).update(
-            succeeded_at=timezone.now() - timedelta(hours=2), error_code="", lease_until=None,
-        )
+        # A previous TransactionTestCase can flush the initial migration rows.
+        PaymentJobHeartbeat.objects.update_or_create(key=key, defaults={
+            "succeeded_at": timezone.now() - timedelta(hours=2), "error_code": "", "lease_until": None,
+        })
         before = list(PaymentJobHeartbeat.objects.values())
         jobs = self.report()["jobs"]
         row = next(item for item in jobs if item["key"] == key)

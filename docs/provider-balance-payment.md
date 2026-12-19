@@ -1,5 +1,7 @@
 # 达人余额 / 组合支付渠道结算：受控执行阶段
 
+本文适用于钱包和组合订单。新全额外部支付的独立交通费付款见[交通费结算](provider-transport-payment.md)，单独控制启用范围。
+
 协议核对日期：2026-10-19；执行阶段离线验证：2026-10-20。现有系统为 Python/Django，采用官方 `dg-sdk==2.0.24`。
 本阶段依照 `huifu-pay-integration` 的 `copilot-existing-system.md`、
 `shared-server-sdk-matrix.md`、`aggregation-python-adapter.md`、`aggregation-query-payment-query.md` 增量接入；

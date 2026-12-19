@@ -311,6 +311,8 @@ HUIFU_PROVIDER_DISTRIBUTION_ENABLED = os.getenv("HUIFU_PROVIDER_DISTRIBUTION_ENA
 # Explicit channel-side confirmation, NOT a request parameter or a fee-rate default.
 HUIFU_PROVIDER_PLATFORM_FEE_POLICY_CONFIRMED = os.getenv("HUIFU_PROVIDER_PLATFORM_FEE_POLICY_CONFIRMED", "false").lower() in {"1", "true", "yes"}
 HUIFU_PROVIDER_DISTRIBUTION_MAX_CENTS = int(os.getenv("HUIFU_PROVIDER_DISTRIBUTION_MAX_CENTS", "0"))
+# Opt in new external payments only. Does not enable wallet/mixed disbursements.
+HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED = os.getenv("HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED", "false").lower() in {"1", "true", "yes"}
 
 # Independent, default-closed platform-account payments for wallet/mixed orders.
 # Do not derive permissions, fees, risk purpose/IP or rollout time from samples.

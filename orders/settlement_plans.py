@@ -143,7 +143,11 @@ def sync_provider_settlement_plan(*, order_no, now=None, new_settlement=False):
         if order.manual_refund_cases.exclude(status="rejected").exists():
             block("manual_refund_reconciliation", "存在人工售后资金记录，须财务核账，不自动分账")
             waiting = True
-        if order.cancellation_record:
+        fare_refund = None
+        if order.cancellation_record and funding_type == "external":
+            from .cancellations import transport_refund
+            fare_refund = transport_refund(order, order.payment_order)
+        if order.cancellation_record and not fare_refund:
             block("cancellation_reconciliation", "取消订单剩余款待核账，暂不自动分账")
             waiting = True
         if order.status == ProviderOrder.Status.TERMINATED:
@@ -155,11 +159,11 @@ def sync_provider_settlement_plan(*, order_no, now=None, new_settlement=False):
         if order.fulfillment_review_required:
             block("fulfillment_review", "履约时间异常，等待客服审核")
             waiting = True
-        if not (order.customer_confirmed_at or order.auto_confirmed_at) or order.status not in (
+        if not fare_refund and (not (order.customer_confirmed_at or order.auto_confirmed_at) or order.status not in (
             ProviderOrder.Status.PENDING_REVIEW,
             ProviderOrder.Status.COMPLETED,
             ProviderOrder.Status.AFTER_SALES,
-        ):
+        )):
             block("order_not_completed", "订单尚未确认完成或状态需核实")
             waiting = True
         if now < settlement.freeze_until:

@@ -959,7 +959,7 @@ class ProviderBalancePaymentPool(models.Model):
 
 
 class ProviderOrderDistribution(models.Model):
-    """One immutable channel request per settlement. Unknown outcomes are query-only.
+    """One settlement, with at most one additional, separately identified fare payment.
 
     No retry creates a second request, even after a failure. Reversal/re-distribution
     is intentionally outside this controlled pilot and requires reconciliation.
@@ -982,6 +982,7 @@ class ProviderOrderDistribution(models.Model):
     req_seq_id = models.CharField(max_length=32, unique=True)
     status = models.CharField(max_length=16, choices=Status, default=Status.SUBMITTING)
     snapshot = models.JSONField("不可变分账请求快照")
+    split_status = models.CharField(max_length=16, blank=True, choices=Status)
     payment_fee_amount = models.PositiveBigIntegerField("支付手续费（分）", null=True)
     split_fee_amount = models.PositiveBigIntegerField("分账手续费（分）", null=True)
     account_payment_fee_amount = models.PositiveBigIntegerField("余额支付手续费（分）", null=True)
@@ -1012,6 +1013,14 @@ class ProviderOrderDistribution(models.Model):
 
     @property
     def channel_status_label(self):
+        if self.split_status == self.Status.SUCCEEDED:
+            return {
+                "submitting": "延时确认成功，交通费付款已登记",
+                "processing": "延时确认成功，交通费待结清",
+                "unknown": "交通费付款结果待核实",
+                "succeeded": "分账与交通费均已到账（非银行卡到账）",
+                "failed": "交通费付款失败（待人工核账）",
+            }[self.status]
         if self.route == self.Route.BALANCE:
             return {
                 "submitting": "余额付款请求已登记",
@@ -1021,6 +1030,23 @@ class ProviderOrderDistribution(models.Model):
                 "failed": "余额付款失败（待人工核账）",
             }[self.status]
         return self.get_status_display()
+
+
+class ProviderTransportPayment(models.Model):
+    """One immutable payment intent registered after the delayed confirmation."""
+
+    distribution = models.OneToOneField(
+        ProviderOrderDistribution, on_delete=models.PROTECT, related_name="transport_payment",
+    )
+    req_date = models.CharField(max_length=8)
+    req_seq_id = models.CharField(max_length=32, unique=True)
+    snapshot = models.JSONField()
+    status = models.CharField(max_length=16, choices=ProviderOrderDistribution.Status, default="submitting")
+    gateway_trade_no = models.CharField(max_length=128, blank=True)
+    response_code = models.CharField(max_length=8, blank=True)
+    response_digest = models.CharField(max_length=64, blank=True)
+    succeeded_at = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class ProviderOrderDistributionObservation(models.Model):

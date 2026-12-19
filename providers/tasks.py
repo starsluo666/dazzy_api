@@ -136,6 +136,27 @@ def process_income_transfers():
             ProviderOrderDistribution.objects.filter(pk=record.pk).update(
                 last_queried_at=timezone.now()
             )
+    if settings.HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED and settings.HUIFU_PROVIDER_DISTRIBUTION_ENABLED:
+        from orders.transport_payments import execute_transport_payment, query_transport_payment
+        from orders.huifu import HuifuPaymentConfig
+
+        ready = ProviderOrderDistribution.objects.filter(
+            split_status="succeeded", status="processing", transport_payment__isnull=True,
+            evidence_conflict_code="", attention_reason="",
+        ).select_related("settlement__order", "settlement__provider__user").order_by("updated_at", "pk")[:20]
+        for record in ready:
+            order_no = record.settlement.order.order_no
+            try:
+                refresh_onboarding(record.settlement.provider)
+                payment, created = execute_transport_payment(order_no)
+                counts["balance_payment_submitted"] += int(created)
+                if created:
+                    # Release the shared pool for the next fare only on signed
+                    # confirmation. Uncertain payments stay in the query queue.
+                    query_transport_payment(payment, HuifuPaymentConfig.from_settings())
+            except Exception:
+                counts["deferred"] += 1
+                logger.warning("Provider transport payment deferred: %s", order_no)
     # Recheck recent successes too: bank return is distinct from initial success.
     withdrawals = ProviderWithdrawal.objects.filter(
         Q(status__in=("submitting", "processing", "unknown"))

@@ -42,6 +42,30 @@ class HuifuDistributionGateway:
         validate_transport(config)
         self.config = config
 
+    def _verify_fare_refund(self, snapshot, original_fee):
+        refund = snapshot["transport_refund"]
+        identity = {
+            "huifu_id": snapshot["merchant_id"],
+            "org_req_date": refund["req_date"],
+            "org_req_seq_id": refund["req_seq_id"],
+        }
+        data = sdk_call("refund_query", identity, self.config)
+        if data.get("resp_code") != "00000000" or data.get("trans_stat") in ("I", "P"):
+            raise DistributionUncertain("取消退款结果尚待核实。")
+        expected = {**identity, "resp_code": "00000000", "trans_stat": "S",
+                    "org_hf_seq_id": refund["gateway_trade_no"]}
+        if (any(data.get(key) != value for key, value in expected.items())
+                or refund["amount"] != snapshot["refunded_amount"]
+                or money(data.get("ord_amt")) != refund["amount"]
+                or (data.get("actual_ref_amt") and money(data["actual_ref_amt"]) != refund["amount"])):
+            raise DistributionPreflightError("refunded_order", "取消退款流水或金额不一致。")
+        # Only one partial refund is eligible. Verify the signed fee as well as
+        # Huifu's documented round-down rule. Missing evidence is never zero.
+        returned = money(data.get("fee_amount"))
+        if returned != refund["amount"] * original_fee // snapshot["paid_amount"]:
+            raise DistributionPreflightError("payment_fee_policy", "取消退款手续费待核实。")
+        return {"refund_fee_amount": returned, "refund_query_digest": _canonical_digest(data)}
+
     def verify_payment(self, snapshot):
         payment = snapshot["payment"]
         data = sdk_call(
@@ -86,15 +110,17 @@ class HuifuDistributionGateway:
         # Preserve the gross business commission. Internal collection fees reduce
         # only the platform's split, never the provider's contracted entitlement.
         # External fees are paid separately and MUST NOT be deducted here again.
-        platform_split_amount = snapshot["platform_amount"]
+        refund = self._verify_fare_refund(snapshot, payment_fee_amount) if snapshot.get("transport_refund") else {}
+        platform_split_amount = snapshot["platform_amount"] + snapshot.get("transport_amount", 0)
         if fee_flag == "2":
-            platform_split_amount -= payment_fee_amount
+            platform_split_amount -= payment_fee_amount - refund.get("refund_fee_amount", 0)
             if platform_split_amount < 0:
                 raise DistributionPreflightError("platform_fee_shortfall", "平台份额不足以承担支付手续费，禁止扣减达人收入，请人工核账。")
-        split_amount = snapshot["provider_amount"] + platform_split_amount
+        split_amount = snapshot.get("provider_split_amount", snapshot["provider_amount"]) + platform_split_amount
         if split_amount <= 0 or money(data.get("unconfirm_amt")) != split_amount:
             raise DistributionPreflightError("available_amount", "渠道可分账金额与扣费后的分账总额不一致，请人工核账。")
         return {
+            **refund,
             "payment_fee_amount": payment_fee_amount,
             "platform_split_amount": platform_split_amount,
             "split_amount": split_amount,

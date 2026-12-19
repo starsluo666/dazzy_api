@@ -72,7 +72,9 @@ def payment_cohort(order, allocation, config, *, now):
         return {}
     _policy(config, amount=allocation.external_amount)
     account = _receiver(order.provider_id, config, now)
+    transport = settings.HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED and order.transport_fee_amount > 0
     return {
+        **({"transport": "balance-v1"} if transport else {}),
         "version": "provider-delayed-v1",
         "scope": _scope(config),
         "provider_id": order.provider_id,
@@ -90,25 +92,29 @@ def _snapshot(order, config, *, now):
     plan = sync_provider_settlement_plan(order_no=order.order_no, now=now)
     if not plan or plan.status == "cancelled":
         raise ValidationError("订单没有可执行的分账准备单。")
-    # Refund handling remains intact; only subsequent channel distribution is gated.
-    # No assumptions about whether Huifu returns the original collection fee.
-    if plan.refunded_amount or order.refund_orders.filter(status="succeeded").exists():
+    payment = ProviderOrderPaymentOrder.objects.get(order=order)
+    cohort = payment.distribution_cohort
+    transport = isinstance(cohort, dict) and cohort.get("transport") == "balance-v1"
+    refund = None
+    if transport and order.cancellation_record:
+        from .cancellations import transport_refund
+        refund = transport_refund(order, payment)
+    if not refund and (plan.refunded_amount or order.refund_orders.filter(status="succeeded").exists()):
         raise DistributionBlocked("refunded_order")
     # The plan owns local readiness; channel checks below are independent proof.
     reasons = [item["message"] for item in plan.blockers]
     if reasons or plan.funding_type != "external" or plan.requires_manual_review:
         raise ValidationError(reasons or "仅支持新产生且来源已核对的全额外部支付订单。")
-    payment = ProviderOrderPaymentOrder.objects.get(order=order)
     try:
         _policy(config, amount=plan.provider_amount + plan.platform_amount)
     except ValidationError as exc:
         exc.preflight_code = "configuration"
         raise
     account = _receiver(order.provider_id, config, now)
-    cohort = payment.distribution_cohort
     # Fee mode belongs to the original payment, not today's environment setting.
     fee_flag = cohort.get("fee_flag") if isinstance(cohort, dict) else None
     expected_cohort = {
+        **({"transport": "balance-v1"} if transport else {}),
         "version": "provider-delayed-v1",
         "scope": _scope(config),
         "provider_id": order.provider_id,
@@ -128,7 +134,27 @@ def _snapshot(order, config, *, now):
         or not payment.gateway_trade_no
     ):
         raise ValidationError("支付单不是当前渠道范围内的新延时交易，禁止补分历史订单。")
+    fare = {}
+    if transport:
+        from .services import _discounted_order_components
+        from .transport_payments import fare_policy
+
+        settlement = plan.settlement
+        amount = settlement.net_transport_fee_amount
+        if (amount != _discounted_order_components(order)["transport"]
+                or payment.transport_fee_amount != order.transport_fee_amount
+                or amount > plan.provider_amount or settlement.provider_id != order.provider_id
+                or (refund and (amount != plan.provider_amount or plan.platform_amount))):
+            raise DistributionBlocked("payment_amount")
+        if amount:
+            fare = {
+                "transport_amount": amount,
+                "provider_split_amount": plan.provider_amount - amount,
+                "transport_refund": refund,
+                "transport_policy": fare_policy(order, config, account.user_huifu_id, amount),
+            }
     return {
+        **fare,
         "version": "provider-distribution-v1",
         "scope": _scope(config),
         "order_no": order.order_no,
@@ -191,6 +217,7 @@ def _execute_distribution(order_no):
             raise DistributionBlocked("snapshot_changed")
         record = ProviderOrderDistribution.objects.create(
             settlement_id=snapshot["settlement_id"],
+            split_status="submitting" if snapshot.get("transport_amount") else "",
             req_date=timezone.localdate().strftime("%Y%m%d"),
             req_seq_id="PD" + uuid.uuid4().hex[:30],
             snapshot={
@@ -198,7 +225,8 @@ def _execute_distribution(order_no):
                 **evidence,
                 "receivers": receivers(
                     snapshot["receiver_id"], snapshot["merchant_id"],
-                    snapshot["provider_amount"], evidence["platform_split_amount"],
+                    snapshot.get("provider_split_amount", snapshot["provider_amount"]),
+                    evidence["platform_split_amount"],
                 ),
             },
             payment_fee_amount=evidence["payment_fee_amount"],
@@ -230,7 +258,11 @@ def query_distribution(order_no):
         }
     except DistributionUncertain:
         result = {"status": "unknown"}
-    return _save_result(record.pk, result, queried=True)
+    record = _save_result(record.pk, result, queried=True)
+    if record.split_status == "succeeded":
+        from .transport_payments import query_transport_payment
+        return query_transport_payment(record, config)
+    return record
 
 
 @transaction.atomic
@@ -238,7 +270,10 @@ def _save_result(record_id, result, *, queried):
     record = ProviderOrderDistribution.objects.select_for_update().get(pk=record_id)
     balance_payment = record.route == ProviderOrderDistribution.Route.BALANCE
     fee_field = "account_payment_fee_amount" if balance_payment else "split_fee_amount"
-    terminal = record.status in {"succeeded", "failed"}
+    # In a two-leg settlement the parent status is the aggregate. Never let a
+    # repeated split confirmation overwrite the transport payment's outcome.
+    leg_status = record.split_status or record.status
+    terminal = leg_status in {"succeeded", "failed"}
     conflict = result.get("evidence_conflict_code", "") if queried or balance_payment else ""
     if balance_payment and queried and result["status"] == "succeeded":
         fee = result.get(fee_field)
@@ -246,9 +281,9 @@ def _save_result(record_id, result, *, queried):
         if type(fee) is not int or fee < 0 or fee > budget:
             conflict = "account_payment_fee_limit"
     if terminal and queried and result["status"] in {"succeeded", "failed"}:
-        if result["status"] != record.status:
+        if result["status"] != leg_status:
             conflict = "query_terminal_conflict"
-        elif record.status == "succeeded":
+        elif leg_status == "succeeded":
             if result.get(fee_field) != getattr(record, fee_field):
                 conflict = "query_fee_conflict"
             elif result.get("gateway_trade_no", "") != record.gateway_trade_no:
@@ -285,16 +320,20 @@ def _save_result(record_id, result, *, queried):
         record.attention_reason = (
             "渠道结果或费用明细待核实，仅可查询原流水。" if record.status == "unknown" else ""
         )
+    if record.split_status and not terminal:
+        record.split_status = record.status
+        if record.split_status == "succeeded":
+            record.status = "processing"
     if queried:
         record.last_queried_at = timezone.now()
     record.save()
-    if balance_payment:
+    if balance_payment or (record.split_status and record.evidence_conflict_code and record.funding_pool_id):
         from .wallet_distributions import reconcile_pool
         reconcile_pool(record)
     from providers.income_wallet import credit_distribution, hold_distribution_wallet
-    if record.evidence_conflict_code or (record.attention_reason and terminal):
+    if record.evidence_conflict_code or (record.attention_reason and terminal and not record.split_status):
         hold_distribution_wallet(record)
-    elif queried and record.status == "succeeded" and result["status"] == "succeeded":
+    elif not record.split_status and queried and record.status == "succeeded" and result["status"] == "succeeded":
         credit_distribution(record)
     return record
 

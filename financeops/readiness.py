@@ -126,6 +126,25 @@ def readiness(now=None):
     reserve = settings.HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_RESERVE_CENTS
     bill_start = start_date()
     hosts = settings.HUIFU_RECONCILIATION_DOWNLOAD_HOSTS
+    balance_checks = [
+        channel(), upper(), fees(), jobs(),
+        _flag("HUIFU_PROVIDER_BALANCE_PAYMENT_CONFIRMED", "余额付款权限与用途已登记确认"),
+        limit("HUIFU_PROVIDER_BALANCE_PAYMENT_MAX_CENTS"),
+        _check("HUIFU_PROVIDER_BALANCE_PAYMENT_ACCT_ID", "平台付款账户格式",
+               bool(re.fullmatch(r"[A-Za-z0-9]{1,9}",
+                                 settings.HUIFU_PROVIDER_BALANCE_PAYMENT_ACCT_ID.strip())),
+               "请配置经渠道核实的实际平台基本户。"),
+        _check("HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_MODE", "手续费模式",
+               settings.HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_MODE.strip()
+               in ("merchant_payer", "request_payer"), "请配置经汇付确认的手续费模式。"),
+        _check("HUIFU_PROVIDER_BALANCE_PAYMENT_TRANSFER_TYPE", "业务类型",
+               settings.HUIFU_PROVIDER_BALANCE_PAYMENT_TRANSFER_TYPE.strip()
+               in ("01", "02", "03", "04", "05", "06"), "请使用汇付确认的实际业务类型。"),
+        _check("HUIFU_PROVIDER_BALANCE_PAYMENT_RISK_IP", "风控来源格式", _risk_ip_valid(),
+               "请配置汇付认可的真实风控来源；本页不展示 IP。"),
+        _check("HUIFU_PROVIDER_BALANCE_PAYMENT_START_AT", "带时区的启用时刻",
+               rollout_start() is not None, "请明确启用时刻；仅覆盖该时刻之后支付的新订单。"),
+    ]
     groups = [
         _group("payment", "微信收款", "HUIFU_PAYMENT_ENABLED", [
             _check("payment_parameters", "支付环境、商户、通知地址及微信配置", payment_valid,
@@ -139,26 +158,16 @@ def readiness(now=None):
             limit("HUIFU_PROVIDER_DISTRIBUTION_MAX_CENTS"),
         ], limit=split_limit),
         _group("balance", "余额／组合支付的达人结算", "HUIFU_PROVIDER_BALANCE_PAYMENT_ENABLED", [
-            channel(), upper(), fees(), jobs(),
-            _flag("HUIFU_PROVIDER_BALANCE_PAYMENT_CONFIRMED", "余额付款权限与用途已登记确认"),
-            limit("HUIFU_PROVIDER_BALANCE_PAYMENT_MAX_CENTS"),
-            _check("HUIFU_PROVIDER_BALANCE_PAYMENT_ACCT_ID", "平台付款账户格式",
-                   bool(re.fullmatch(r"[A-Za-z0-9]{1,9}",
-                                     settings.HUIFU_PROVIDER_BALANCE_PAYMENT_ACCT_ID.strip())),
-                   "请配置经渠道核实的实际平台基本户。"),
-            _check("HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_MODE", "手续费模式",
-                   settings.HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_MODE.strip()
-                   in ("merchant_payer", "request_payer"), "请配置经汇付确认的手续费模式。"),
+            *balance_checks,
             _check("HUIFU_PROVIDER_BALANCE_PAYMENT_FEE_RESERVE_CENTS", "手续费预留",
                    type(reserve) is int and 0 <= reserve < 10**13,
                    "请核实费用上限后配置非负整数预留，单位为分。"),
-            _check("HUIFU_PROVIDER_BALANCE_PAYMENT_TRANSFER_TYPE", "业务类型",
-                   settings.HUIFU_PROVIDER_BALANCE_PAYMENT_TRANSFER_TYPE.strip()
-                   in ("01", "02", "03", "04", "05", "06"), "请使用汇付确认的实际业务类型。"),
-            _check("HUIFU_PROVIDER_BALANCE_PAYMENT_RISK_IP", "风控来源格式", _risk_ip_valid(),
-                   "请配置汇付认可的真实风控来源；本页不展示 IP。"),
-            _check("HUIFU_PROVIDER_BALANCE_PAYMENT_START_AT", "带时区的启用时刻",
-                   rollout_start() is not None, "请明确启用时刻；仅覆盖该时刻之后支付的新订单。"),
+        ], limit=balance_limit),
+        _group("transport", "交通费余额支付", "HUIFU_PROVIDER_TRANSPORT_PAYMENT_ENABLED", [
+            *balance_checks,
+            _flag("HUIFU_PROVIDER_DELAYED_PAYMENT_ENABLED", "新订单延时支付已启用"),
+            _flag("HUIFU_PROVIDER_DISTRIBUTION_ENABLED", "订单延时确认已启用"),
+            limit("HUIFU_PROVIDER_DISTRIBUTION_MAX_CENTS"),
         ], limit=balance_limit),
         _group("withdrawal", "达人主动提现", "HUIFU_PROVIDER_WITHDRAWAL_ENABLED", [
             channel(), upper(), fees(), jobs(), limit("HUIFU_PROVIDER_WITHDRAWAL_MAX_CENTS"),

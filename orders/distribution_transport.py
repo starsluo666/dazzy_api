@@ -76,7 +76,7 @@ def validate_transport(config):
 
 @sensitive_variables()
 def sdk_call(kind, payload, config):
-    from dg_sdk import DGClient, MerConfig, Payment, PaymentQueryRequest
+    from dg_sdk import DGClient, MerConfig, Payment, PaymentQueryRequest, PaymentRefundQueryRequest
     from dg_sdk import (
         V2TradePaymentDelaytransConfirmRequest,
         V3TradePaymentDelaytransConfirmqueryRequest,
@@ -97,6 +97,7 @@ def sdk_call(kind, payload, config):
         "account_pay": ("/v2/trade/acctpayment/pay", V2TradeAcctpaymentPayRequest),
         "account_pay_query": ("/v2/trade/acctpayment/pay/query", V2TradeAcctpaymentPayQueryRequest),
         "payment_query": ("/v4/trade/payment/scanpay/query", PaymentQueryRequest),
+        "refund_query": ("/v4/trade/payment/scanpay/refundquery", PaymentRefundQueryRequest),
         "confirm": ("/v2/trade/payment/delaytrans/confirm", V2TradePaymentDelaytransConfirmRequest),
         "confirm_query": (
             "/v3/trade/payment/delaytrans/confirmquery",
@@ -111,7 +112,7 @@ def sdk_call(kind, payload, config):
             setattr(request, key, value)
         else:
             extra[key] = value
-    if kind == "payment_query" and extra:
+    if kind in ("payment_query", "refund_query") and extra:
         raise DistributionUncertain()
     verified = None
     try:
@@ -187,7 +188,12 @@ def sdk_call(kind, payload, config):
                 )
                 ApiRequest._build_request_info = staticmethod(checked_request)
                 ApiRequest._build_return_data = staticmethod(checked_response)
-                result = Payment.query(request) if kind == "payment_query" else request.post(extra)
+                if kind == "payment_query":
+                    result = Payment.query(request)
+                elif kind == "refund_query":
+                    result = Payment.refund_query(request)
+                else:
+                    result = request.post(extra)
                 if verified is None or result is not verified:
                     raise DistributionUncertain()
                 return result
